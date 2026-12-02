@@ -100,3 +100,13 @@ vercel.json                  Static deployment configuration
 **Inderjeet Singh Maan** · [GitHub](https://github.com/inderjeetsmaan)
 
 The project is published under the terms in [`LICENSE`](LICENSE).
+## FlowScope 3.0 Research Terminal
+
+The production terminal includes a market-regime observer, multi-horizon backward-looking reference-price returns, a qualified opportunity-quality monitor, a manual broker bid/ask/spread calculator, a private browser journal, downloadable observation history, and a forward-scored four-horizon **simple price momentum baseline**. The price baseline is **not calibrated or trained** and its hit rate does not demonstrate profitability. It never routes orders.
+
+Real feed coverage and market prices come only from public exchange executions. USD and USDT quote markets remain separate. Binance last-trade prices are not interchangeable with broker BTCUSD# executable prices; the broker bridge uses user-entered figures and labels them MANUAL, NOT LIVE.
+
+**Deployment limitation:** The current implementation collects and scores data in the browser. It does not guarantee uninterrupted exchange collection after the browser is suspended or closed. Production-grade 24/7 monitoring requires user-approved persistent hosting and durable storage. The current Vercel Hobby static deployment is not a substitute for that architecture.
+
+**Research interpretation:** Any apparent favorable setup is descriptive only. Broker spreads, slippage, execution latency, fees and losses may overturn a gross directional observation. Keep unvalidated probabilities hidden; do not imply the terminal can outperform professional traders.
+

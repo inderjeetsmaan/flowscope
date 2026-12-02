@@ -11,12 +11,25 @@ const money=n=>n==null||!Number.isFinite(n)?'—':n>=1e6?'$'+(n/1e6).toFixed(2)+
 const percent=n=>n==null||!Number.isFinite(n)?'—':n.toFixed(1)+'%';
 const fmtPrice=n=>n==null||!Number.isFinite(n)?'—':n.toLocaleString('en-US',{maximumFractionDigits:n<10?5:2});
 const fmtLocal=t=>{const n=Math.round(t);return new Date(n).toLocaleTimeString('en-GB',{hour12:false})+'.'+String(((n%1000)+1000)%1000).padStart(3,'0')};
-const set=(id,value)=>{const el=$(id);if(el)el.textContent=value};
+const set=(id,value)=>{const el=$(id);if(el){const next=String(value);if(el.textContent!==next)el.textContent=next}};
 const key='flowscope-research-v3',selectedKey='flowscope-asset-v3';
 let asset='BTC';try{asset=localStorage.getItem(selectedKey)||'BTC'}catch{}if(!['BTC','ETH','SOL','PAXG'].includes(asset))asset='BTC';
 let quote='USDT',feeds={},epoch=0,raw=[],series={USDT:[],USD:[]},buckets={USD:new Map(),USDT:new Map()},total=0,openedAt=Date.now(),lastPrint=null,references={USD:null,USDT:null},results=[],pending=null,lastIssued=0,lastResult=null;
 let selected=new Set([15,30,60]),frameStreaks=Object.fromEntries(FRAMES.map(s=>[s,{side:'NONE',candidate:0,since:0}]));
 let quoteEpoch=Date.now(),lastTape=0,lastChart=0,displayVersion=0,forecastVersion=1,lastResize=0;
+const PREFS='flowscope-v3-preferences', BROKER='flowscope-v3-broker', JOURNAL='flowscope-v3-journal';
+let preferences={mode:'beginner',minPriceMove:0.015,brokerSymbol:'BTCUSD#'};
+let broker={bid:null,ask:null,size:0.08,updatedAt:0};
+let journal=[],insightLog=[],lastInsightKey='',lastInsightTime=0,lastQualityPaint=0,lastV3Render=0;
+const PRICE_RESEARCH='flowscope-v3-price-research';
+const HORIZONS=[10,30,60,300], priceResearch=[], researchTickGuard={last:0};
+try{const saved=JSON.parse(localStorage.getItem(PRICE_RESEARCH)||'[]');if(Array.isArray(saved))priceResearch.push(...saved.filter(x=>x?.asset&&x?.quote&&x?.issuedAt).slice(-120))}catch{}
+function savePriceResearch(){try{localStorage.setItem(PRICE_RESEARCH,JSON.stringify(priceResearch.slice(-120)))}catch{}}
+try{const p=JSON.parse(localStorage.getItem(PREFS)||'null');if(p){preferences={...preferences,...p};if(Array.isArray(p.frames))selected=new Set(p.frames.filter(x=>FRAMES.includes(x)));if(['USD','USDT'].includes(p.quote))quote=p.quote;}}catch{}
+try{const p=JSON.parse(localStorage.getItem(BROKER)||'null');if(p&&typeof p==='object')broker={...broker,...p};}catch{}
+try{const a=JSON.parse(localStorage.getItem(JOURNAL)||'[]');if(Array.isArray(a))journal=a.slice(-150)}catch{}
+function storePrefs(){try{localStorage.setItem(PREFS,JSON.stringify({...preferences,frames:[...selected],quote}))}catch{}}
+function storeJournal(){try{localStorage.setItem(JOURNAL,JSON.stringify(journal.slice(-150)))}catch{}}
 try{const x=JSON.parse(localStorage.getItem(key)||'[]');if(Array.isArray(x))results=x.filter(v=>v&&v.version===forecastVersion).slice(-1200)}catch{}
 function save(){try{localStorage.setItem(key,JSON.stringify(results.slice(-1200)))}catch{}}
 function correctTime(t){const v=Number(t);if(!Number.isFinite(v))return NaN;return Math.round(v)}
@@ -49,7 +62,7 @@ function put(rawTrade){
  const t=E.normalize(rawTrade),f=feeds[rawTrade.venue];if(!t||!f)return;
  const id=t.tradeId?rawTrade.venue+'/'+asset+'/'+t.tradeId:null;
  if(id){if(f.ids.has(id))return;f.ids.add(id);if(f.ids.size>16000)f.ids.clear()}
- raw.push(t);if(raw.length>30000)raw.splice(0,raw.length-30000);
+ raw.push(t);if(raw.length>7500)raw.splice(0,raw.length-7500);
  const sec=Math.floor(t.time/1000),store=buckets[t.quote];let b=store.get(sec);
  if(!b){b={buy:0,sell:0,count:0,byVenue:new Map()};store.set(sec,b)}
  b[t.side==='BUY'?'buy':'sell']+=t.value;b.count++;
@@ -90,7 +103,7 @@ function research(now){
  lastIssued=now;pending={issuedAt:now,start:end+1000,until:end+11000,asset,quote,side:signal.side,baseline:last.buyPercent,features:signal.features,reason:signal.reason};
 }
 function setStreak(seconds,state,target,now,valid){
- if(!valid){state.side='NONE';state.start=0;state.candidate=0;return}
+ if(!valid||target==='NONE'){state.side='NONE';state.start=0;state.candidate=0;return}
  if(target===state.side){state.candidate=0;return}
  if(!state.candidate||state.candidate.side!==target)state.candidate={side:target,at:now};
  else if(now-state.candidate.at>=3000){state.side=target;state.start=target==='NONE'?0:state.candidate.at;state.candidate=0}
@@ -107,7 +120,9 @@ function renderFrames(now){
  const frames=FRAMES.map(sec=>{const d=windowData(sec,now),direction=d.ready?E.direction(d.w.buyPercent,55,2):'UNKNOWN',state=frameStreaks[sec],target=direction==='BUY_DOMINANT'?'BUY':direction==='SELL_DOMINANT'?'SELL':'NONE';setStreak(sec,state,target,now,d.ready);
  const recent=summarize(10,now),older=E.summaryBins(buckets[quote],Math.floor(now/1000)*1000-20000,Math.floor(now/1000)*1000-10000);
  const outlook=d.ready?E.estimate(recent,older,d.w,E.qualify(recent,0,now-quoteEpoch,{minTrades:30,minVenues:2,minAge:30000})):{side:'ABSTAIN'};
- const momentum=recent.buyPercent==null||older.buyPercent==null?null:recent.buyPercent-older.buyPercent;
+ const boundary=Math.floor(now/1000)*1000,half=Math.floor(sec/2)*1000;
+ const first=E.summaryBins(buckets[quote],boundary-sec*1000,boundary-half),second=E.summaryBins(buckets[quote],boundary-half,boundary);
+ const momentum=d.ready&&first.count>=5&&second.count>=5&&first.venueCount>=2&&second.venueCount>=2&&first.buyPercent!=null&&second.buyPercent!=null?second.buyPercent-first.buyPercent:null;
  return {sec,...d,direction,state,outlook,momentum}});
  const map=new Map(frames.map(x=>[x.sec,x])),p=map.get(+$('pressureFrame').value),s=map.get(+$('streakFrame').value),o=map.get(+$('outlookFrame').value);
  set('buyPercent',p.ready?percent(p.w.buyPercent):'—');set('sellPercent',p.ready?percent(100-p.w.buyPercent):'—');
@@ -126,24 +141,221 @@ function renderFrames(now){
  else for(const input of $('framePicks').querySelectorAll('[data-frame]'))input.checked=selected.has(+input.dataset.frame);
  const chosen=[...selected].sort((a,b)=>a-b).map(sec=>map.get(sec));
  $('frameRows').innerHTML=chosen.map(x=>{
- const streak=x.ready&&x.state.side!=='NONE'?x.state.side+' '+fmtDuration(Math.floor((now-x.state.start)/1000)):'—',momentum=x.momentum==null?'—':(x.momentum>=0?'+':'')+x.momentum.toFixed(1)+'pp';
+ const streak=x.ready&&x.state.side!=='NONE'&&x.direction===x.state.side+'_DOMINANT'?x.state.side+' '+fmtDuration(Math.max(0,Math.floor((now-x.state.start)/1000))):'—',momentum=x.ready&&x.momentum!=null?(x.momentum>=0?'+':'')+x.momentum.toFixed(1)+'pp':'—';
  return '<div class="upgrade-row"><b>'+frameName(x.sec)+'</b><div><span class="positive">'+(x.ready?percent(x.w.buyPercent):'—')+'</span> <span class="negative">'+(x.ready?percent(100-x.w.buyPercent):'—')+'</span><div class="upbar"><i style="width:'+(x.ready?x.w.buyPercent:0)+'%"></i></div></div><div>'+(!x.ready?'—':x.direction.replace('_',' '))+'</div><div>'+momentum+'</div><div>'+streak+'</div><div>'+(!x.ready?'WAIT':x.outlook.side==='ABSTAIN'?'NO EDGE':x.outlook.side+'?')+'</div><small>'+(x.ready?'QUALIFIED':x.status+' '+x.progress+'%')+'</small></div>'
  }).join('')||'<p class="empty">Select at least one timeframe</p>';
  const c=E.consensus(chosen.map(x=>({ready:x.ready,share:x.w.buyPercent,direction:x.direction})));
- const aligned=c.status==='ALIGNED',direction=c.status==='CONFLICT'?'CONFLICT · WITHHOLD SIGNAL':c.status==='WARMUP'?'WAIT / MORE HISTORY':aligned?c.leader+' DOMINANCE CONFIRMED':'MIXED / NEUTRAL';
+ const aligned=c.status==='ALIGNED',direction=c.status==='CONFLICT'?'CONFLICT · WITHHOLD SIGNAL':c.status==='WARMUP'?'WAIT / MORE HISTORY':aligned?c.leader+' EXECUTION FLOW DOMINANT':'MIXED / NEUTRAL';
+  const refPoints=series[quote].filter(x=>x.t<=now&&x.t>=now-32000).sort((a,b)=>a.t-b.t),refNewest=refPoints.at(-1),refOld=refPoints[0];
+  const priceFresh=!!refNewest&&now-refNewest.received<6000;
+  const priceReturn=priceFresh&&refOld&&refNewest.t-refOld.t>=22000?100*(refNewest.p/refOld.p-1):null;
+  const response=priceReturn===null?'PRICE DATA INCOMPLETE':Math.abs(priceReturn)<.015?'PRICE FLAT':priceReturn>0?'PRICE RISING':'PRICE FALLING';
+  const confirmed=aligned&&priceReturn!==null&&((c.leader==='BUY'&&priceReturn>.015)||(c.leader==='SELL'&&priceReturn<-.015));
+  set('bossPriceResponse',response+(priceReturn==null?'':' · '+(priceReturn>=0?'+':'')+priceReturn.toFixed(3)+'% / 30s'));
+  set('bossPriceStatus',!aligned?'No directional flow consensus':!priceFresh?'Reference price stale':confirmed?'Flow and reference-price movement aligned':'Flow is NOT confirmed by reference-price movement');
  set('bossRegime',direction);set('bossDominance',direction);$('bossRegime').className=$('bossDominance').className=aligned?(c.leader==='BUY'?'positive':'negative'):'neutral';
- set('bossBuyPct',aligned?percent(c.share):'—');set('bossSellPct',aligned?percent(100-c.share):'—');$('bossPressureFill').style.width=(aligned?c.share:0)+'%';
+ const observed=c.qualified>0&&Number.isFinite(c.mean);set('bossBuyPct',observed?percent(c.mean):'—');set('bossSellPct',observed?percent(100-c.mean):'—');$('bossPressureFill').style.width=(observed?c.mean:0)+'%';
  set('bossPressureStatus',c.status);set('bossAgreement',c.alignment==null?'—':Math.round(c.alignment)+'%');set('bossCoverage',c.qualified+' / '+c.selected);set('bossReliability',c.status);set('bossWindowCount',c.qualified+' / '+c.selected+' qualified');set('bossConflict',c.alignment==null?'Unverified':Math.round(c.alignment)+'% aligned');
  set('bossRawMean','Descriptive mean: '+(c.mean==null?'—':percent(c.mean))+' · not a signal');
- const explanation=c.status==='CONFLICT'?'Timeframes disagree; no directional master reading.':c.status==='WARMUP'?'Need two complete qualified windows.':aligned?'Observed aligned aggressor flow; price confirmation is separate.':'Weak or mixed directional agreement.';
- set('bossReason',explanation);set('bossPressureExplain',explanation);set('bossBuy',c.buys+' BUY');set('bossSell',c.sells+' SELL');$('bossFill').style.width=(aligned?c.share:0)+'%';
+ const explanation=c.status==='CONFLICT'?'Timeframes disagree; no directional master reading.':c.status==='WARMUP'?'Need two complete qualified windows.':aligned?(confirmed?'Execution flow and same-venue price movement agree; broker price remains unverified.':'Execution flow dominates but price response does not confirm the same direction. No confirmed entry signal.'):'Weak or mixed directional agreement.';
+ set('bossReason',explanation);set('bossPressureExplain',explanation);set('bossBuy',c.buys+' BUY');set('bossSell',c.sells+' SELL');$('bossFill').style.width=(observed?c.mean:0)+'%';
  const votes=chosen.filter(x=>x.ready&&x.outlook.side!=='ABSTAIN'),vb=votes.filter(x=>x.outlook.side==='BUY').length,vs=votes.filter(x=>x.outlook.side==='SELL').length;
- const good=votes.length>=2&&Math.max(vb,vs)>=2&&!(vb&&vs)&&Math.max(vb,vs)/votes.length>=.7;
+ const good=confirmed&&votes.length>=2&&Math.max(vb,vs)>=2&&!(vb&&vs)&&Math.max(vb,vs)/votes.length>=.7&&(vb>vs?c.leader==='BUY':c.leader==='SELL');
  set('bossOutlook',good?(vb>vs?'BUY':'SELL')+' PRESSURE POSSIBLE':'WAIT / NO EDGE');
  $('bossOutlook').className=good?(vb>vs?'positive':'negative'):'neutral';
- set('bossForecastReason',good?'Correlated timeframe contexts agree. Price confirmation required.':'No verified directional agreement across complete windows.');
+ set('bossForecastReason',good?'Flow and reference-price movement align; not a broker execution or calibrated price forecast.':'No verified aligned flow and price response; abstaining.');
  return {chosen,p,c};
 }
+
+/* FlowScope 3.0: research-only market intelligence.
+   No broker connection, account credentials, orders, or invented market data. */
+const $v=id=>document.getElementById(id);
+const safeNumber=x=>{const n=Number(x);return Number.isFinite(n)&&n>0?n:null};
+const priceFmt=n=>n==null||!Number.isFinite(n)?'—':(n>=100?n.toFixed(2):n.toFixed(5));
+function referenceReturn(seconds,now=Date.now()){
+ const latest=references[quote];
+ if(!latest||now-latest.receivedAt>6500)return {valid:false,reason:'Reference feed stale'};
+ const samples=series[quote],cutoff=now-seconds*1000;
+ let before=null;
+ for(let i=samples.length-1;i>=0;i--){
+  const p=samples[i];if(p.t>now||p.t<now-(seconds+8)*1000)continue;
+  if(p.t<=cutoff+1500){before=p;break}
+ }
+ if(!before||Math.abs(before.t-cutoff)>4500)return {valid:false,reason:'Missing synchronized price history'};
+ return {valid:true,pct:100*(latest.price/before.p-1),from:before.p,to:latest.price,age:now-latest.receivedAt,venue:latest.venue,seconds};
+}
+function analyzeV3(now=Date.now()){
+ const w=windowData(60,now),ret=referenceReturn(30,now),half=referenceReturn(15,now);
+ const direction=w.ready?E.direction(w.w.buyPercent,55,2):'UNKNOWN';
+ const buy=w.ready?w.w.buyPercent:null;
+ const opposition=buy!=null&&ret.valid&&((buy>=57&&ret.pct<-.015)||(buy<=43&&ret.pct>.015));
+ const absorption=buy!=null&&ret.valid&&Math.abs(ret.pct)<.012&&Math.abs(buy-50)>=13;
+ const aligned=buy!=null&&ret.valid&&((buy>=57&&ret.pct>.015)||(buy<=43&&ret.pct<-.015));
+ const regime=!w.ready||!ret.valid?'UNVERIFIED':Math.abs(ret.pct)<.015?'RANGING / LOW RESPONSE':Math.abs(ret.pct)>=.10?'HIGH MOMENTUM':aligned?'DIRECTIONAL FLOW':'PRICE / FLOW DIVERGENCE';
+ const live=freshVenues(now).length>=2&&ret.valid;
+ const label=!live?'DATA NOT READY':absorption?'POSSIBLE ABSORPTION':opposition?'FLOW / PRICE DIVERGENCE':aligned?'FLOW + PRICE ALIGNED':'NO CONFIRMED EDGE';
+ const evidence=label==='POSSIBLE ABSORPTION'?'Aggressive taker flow has weak reference-price response. Passive-liquidity absorption is possible, not proven.':
+ label==='FLOW / PRICE DIVERGENCE'?'Taker pressure and the same-venue price movement disagree; no directional entry confirmation.':
+ label==='FLOW + PRICE ALIGNED'?'Observed flow and reference-price movement align. This is not a broker-entry signal.':
+ !live?'Waiting for fresh exchange prices and qualified executed volume.':'Conditions are mixed or below the minimum detectable price change.';
+ const age=references[quote]?Math.max(0,now-references[quote].receivedAt):Infinity;
+ return {w,ret,half,regime,label,evidence,age,live,absorption,opposition,aligned,direction};
+}
+
+/* An explicitly uncalibrated 30-second-price-momentum baseline.
+   Each issued observation is timestamped before its outcome is known.
+   Missing future prices are INVALID, never silently counted as winning trades. */
+function priceAtTarget(series,at,tolerance=3300){
+ let best=null,distance=Infinity;
+ for(let i=series.length-1;i>=0;i--){
+  const p=series[i],gap=Math.abs(p.t-at);
+  if(gap<distance&&gap<=tolerance){best=p;distance=gap}
+  if(p.t<at-tolerance)break;
+ }
+ return best;
+}
+function updatePriceResearch(now){
+ let dirty=false;
+ for(const r of priceResearch){
+  if(r.asset!==asset||r.quote!==quote||!r.horizons)continue;
+  for(const seconds of HORIZONS){
+   const key=String(seconds),h=r.horizons[key];
+   if(h!==null&&h!==undefined)continue;
+   const due=r.issuedAt+seconds*1000;
+   if(now<due+3500)continue;
+   const v=priceAtTarget(series[quote],due,3300);
+   if(!v||v.t<=r.issuedAt||v.t>due+3300||v.t<due-3300){r.horizons[key]={state:'INVALID',move:null};dirty=true;continue}
+   const change=100*(v.p/r.startPrice-1);
+   const actual=change>.015?'UP':change<-.015?'DOWN':'FLAT';
+   r.horizons[key]={state:actual===r.prediction?'CORRECT':actual==='FLAT'?'FLAT':'WRONG',actual,move:change};
+   dirty=true
+  }
+ }
+ const reference=referenceReturn(30,now),w=windowData(60,now);
+ if(w.ready&&reference.valid&&Math.abs(reference.pct)>=.025&&now-researchTickGuard.last>=60000){
+  const p=references[quote],pred=reference.pct>0?'UP':'DOWN';
+  if(p&&now-p.receivedAt<3000){
+   priceResearch.push({asset,quote,venue:p.venue,issuedAt:now,startPrice:p.price,prediction:pred,method:'30s trailing price-momentum baseline; NOT a trained forecast',horizons:{'10':null,'30':null,'60':null,'300':null}});
+   if(priceResearch.length>120)priceResearch.shift();
+   researchTickGuard.last=now;dirty=true
+  }
+ }
+ if(dirty)savePriceResearch();
+}
+function paintPriceResearch(){
+ const rows=priceResearch.filter(r=>r.asset===asset&&r.quote===quote);
+ set('v3PriceSamples',rows.length);
+ for(const sec of HORIZONS){
+  const done=rows.map(r=>r.horizons?.[String(sec)]).filter(h=>h&&['CORRECT','WRONG','FLAT'].includes(h.state));
+  const decisive=done.filter(h=>h.state!=='FLAT'),wins=decisive.filter(h=>h.state==='CORRECT').length,ci=E.wilson(wins,decisive.length);
+  set('v3PriceHit'+sec,decisive.length>=30?ci.rate.toFixed(1)+'%':'UNVERIFIED');
+  set('v3PriceCount'+sec,decisive.length+' decisive / '+done.length+' scored');
+ }
+}
+
+function paintV3(now=Date.now()){
+ if(now-lastV3Render<1300)return;lastV3Render=now;
+ const x=analyzeV3(now);updatePriceResearch(now);paintPriceResearch();
+ set('v3Regime',x.regime);set('v3Opportunity',x.label);set('v3Explanation',x.evidence);
+ set('v3Freshness',Number.isFinite(x.age)?Math.round(x.age)+'ms':'NO EXECUTIONS');
+ set('v3VenueCount',freshVenues(now).length+' receiving · '+quote);
+ set('v3Quality',x.w.ready?'QUALIFIED FLOW':x.w.status);
+ const tf=[10,30,60,300];
+ for(const s of tf){
+  const v=referenceReturn(s,now),el=$v('v3Return'+s);
+  if(el)el.textContent=v.valid?(v.pct>=0?'+':'')+v.pct.toFixed(3)+'%':'—';
+ }
+ const key=asset+'/'+quote+'/'+x.label;
+ if(x.live&&x.w.ready&&(x.absorption||x.opposition||x.aligned)&&key!==lastInsightKey&&now-lastInsightTime>=12000){
+  lastInsightKey=key;lastInsightTime=now;
+  insightLog.unshift({time:now,asset,quote,label:x.label,flow:x.w.w.buyPercent,change:x.ret.pct});
+  if(insightLog.length>25)insightLog.length=25;
+  paintInsightLog();
+ }
+ const bid=broker.bid,ask=broker.ask,qty=broker.size;
+ const valid=Number.isFinite(bid)&&Number.isFinite(ask)&&ask>=bid&&bid>0&&Number.isFinite(qty)&&qty>0;
+ const spread=valid?ask-bid:null;
+ set('v3BrokerState',valid?'MANUAL SNAPSHOT · NOT LIVE':'NOT CONNECTED');
+ set('v3Spread',valid?spread.toFixed(2)+' USD':'—');
+ set('v3SpreadCost',valid?'≈ '+(spread*qty).toFixed(2)+' USD (assumes BTC-sized units)':'—');
+ set('v3QuoteAge',broker.updatedAt?Math.floor((now-broker.updatedAt)/1000)+'s since manual entry':'No broker quote available');
+ const edge=valid&&x.ret.valid?Math.max(0,Math.abs(x.ret.to-x.ret.from)-spread):null;
+ set('v3CostContext',edge==null?'A current authorized broker feed is required for live execution validation.':'Descriptive spot 30s movement less entered broker spread: '+edge.toFixed(2)+' USD. NOT a forecast or executable profit.');
+ const eligible=results.filter(r=>r.asset===asset&&r.quote===quote&&['CORRECT','WRONG'].includes(r.flowResult));
+ const hits=eligible.filter(r=>r.flowResult==='CORRECT').length;
+ const interval=E.wilson(hits,eligible.length);
+ set('v3SampleCount',eligible.length.toLocaleString());
+ set('v3HitRate',interval?interval.rate.toFixed(1)+'%':'—');
+ set('v3Interval',interval?interval.low.toFixed(1)+'–'+interval.high.toFixed(1)+'% (95% interval)':'—');
+ set('v3Validation',eligible.length<100?'RESEARCH ONLY · <100 SAMPLES':'RESEARCH ONLY · NEED CHRONOLOGICAL HOLDOUT');
+}
+function paintInsightLog(){
+ const el=$v('v3InsightLog');if(!el)return;
+ el.replaceChildren();
+ if(!insightLog.length){el.textContent='Awaiting qualified changes in real market observations.';return}
+ for(const e of insightLog.slice(0,7)){
+  const row=document.createElement('div');row.className='v3-event';
+  const time=document.createElement('time');time.textContent=fmtLocal(e.time);
+  const name=document.createElement('b');name.textContent=e.label;
+  const detail=document.createElement('small');detail.textContent=percent(e.flow)+' buy · '+(e.change>=0?'+':'')+e.change.toFixed(3)+'% reference move';
+  row.append(time,name,detail);el.append(row)
+ }
+}
+function downloadV3(name,lines){
+ const csv=lines.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\r\n');
+ const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
+ const link=document.createElement('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function bindV3(){
+ for(const id of ['v3Bid','v3Ask','v3Size']){
+  const el=$v(id);if(!el)continue;
+  el.value=({v3Bid:broker.bid,v3Ask:broker.ask,v3Size:broker.size})[id]??'';
+  el.addEventListener('input',()=>{
+   broker.bid=safeNumber($v('v3Bid').value);broker.ask=safeNumber($v('v3Ask').value);
+   broker.size=safeNumber($v('v3Size').value)||.08;broker.updatedAt=Date.now();
+   try{localStorage.setItem(BROKER,JSON.stringify(broker))}catch{}
+   lastV3Render=0;paintV3()
+  })
+ }
+ $v('v3Mode').value=preferences.mode;
+ $v('v3Mode').addEventListener('change',e=>{
+  preferences.mode=e.target.value;storePrefs();
+  document.body.classList.toggle('v3-beginner',preferences.mode==='beginner')
+ });
+ document.body.classList.toggle('v3-beginner',preferences.mode==='beginner');
+ $v('v3Export').addEventListener('click',()=>{
+  const arr=[['Asset','Quote','Issued UTC','Forecast flow','Observed flow','Flow result','Price result','Price movement %','Flow change pp']];
+  for(const r of results)arr.push([r.asset,r.quote,new Date(r.issuedAt).toISOString(),r.side,r.flowActual||'',r.flowResult,r.priceResult||'',r.returnPct,r.flowDelta]);
+  downloadV3('flowscope-forecast-research.csv',arr)
+ });
+ $v('v3JournalSave').addEventListener('click',()=>{
+  const note=$v('v3JournalNote').value.trim().slice(0,400);if(!note)return;
+  journal.push({at:Date.now(),asset,quote,note});journal=journal.slice(-150);storeJournal();
+  $v('v3JournalNote').value='';paintJournal()
+ });
+ $v('v3JournalExport').addEventListener('click',()=>{
+  downloadV3('flowscope-trade-journal.csv',[['UTC time','asset','spot quote','note'],...journal.map(x=>[new Date(x.at).toISOString(),x.asset,x.quote,x.note])])
+ });
+ $v('v3PriceExport').addEventListener('click',()=>{
+   const head=['Asset','Quote','Venue','Issued UTC','Price at issue','Baseline prediction','Horizon','Outcome','Observed price change %'];
+   const arr=[head];for(const r of priceResearch)for(const sec of HORIZONS){
+    const o=r.horizons?.[String(sec)];if(!o)continue;
+    arr.push([r.asset,r.quote,r.venue,new Date(r.issuedAt).toISOString(),r.startPrice,r.prediction,sec,o.state,o.move]);
+   }downloadV3('flowscope-price-baseline-study.csv',arr)
+ });
+ paintJournal();paintInsightLog()
+}
+function paintJournal(){
+ const el=$v('v3JournalItems');if(!el)return;el.replaceChildren();
+ if(!journal.length){el.textContent='No journal notes saved on this device.';return}
+ for(const x of journal.slice(-5).reverse()){
+  const row=document.createElement('p');row.className='v3-journal-item';
+  const mark=document.createElement('b');mark.textContent=fmtLocal(x.at)+' '+x.asset+' '+x.quote+' · ';
+  row.append(mark,document.createTextNode(x.note));el.append(row)
+ }
+}
+
 function render(){
  if(document.hidden)return;const now=Date.now();
  for(const side of ['USD','USDT'])for(const sec of buckets[side].keys())if(sec<Math.floor((now-3660000)/1000))buckets[side].delete(sec);
@@ -190,21 +402,21 @@ function render(){
  const matches=raw.filter(t=>(filter==='ALL'||filter===t.venue)&&(side==='ALL'||side===t.side)&&t.value>=min).slice(-260).sort((a,b)=>b.time-a.time).slice(0,75);
  $('tapeRows').innerHTML=matches.length?matches.map(t=>'<tr><td>'+fmtLocal(t.time)+'</td><td>'+t.venue+'<small>'+t.quote+'</small></td><td class="'+(t.side==='BUY'?'positive':'negative')+'">'+t.side+'</td><td>'+fmtPrice(t.price)+' '+t.quote+'</td><td>'+money(t.value)+'</td></tr>').join(''):'<tr><td colspan="5" class="empty">No matching genuine executions received</td></tr>'; }
  $('historyRows').innerHTML=valid.slice(-12).reverse().map(x=>'<tr><td>'+fmtLocal(x.issuedAt)+'</td><td>'+x.side+'</td><td>'+x.flowResult+'</td><td>'+(x.flowDelta==null?'—':x.flowDelta.toFixed(1)+'pp')+' / '+(x.returnPct==null?'—':x.returnPct.toFixed(3)+'%')+'</td></tr>').join('')||'<tr><td colspan="4" class="empty">No scored forward samples yet</td></tr>';
- drawChart(now);
+ drawChart(now);paintV3(now);
 }
 document.querySelectorAll('[data-symbol]').forEach(b=>b.addEventListener('click',()=>{asset=b.dataset.symbol;try{localStorage.setItem(selectedKey,asset)}catch{}resetMarket()}));
-$('quoteSelect').addEventListener('change',e=>{quote=e.target.value;quoteEpoch=Date.now();pending=null;lastIssued=0;frameStreaks=Object.fromEntries(FRAMES.map(s=>[s,{side:'NONE',candidate:0,since:0}]));render()});
+$('quoteSelect').addEventListener('change',e=>{quote=e.target.value;storePrefs();quoteEpoch=Date.now();pending=null;lastIssued=0;frameStreaks=Object.fromEntries(FRAMES.map(s=>[s,{side:'NONE',candidate:0,since:0}]));render()});
 for(const id of ['pressureFrame','streakFrame','outlookFrame'])$(id).addEventListener('change',render);
-$('framePicks').addEventListener('change',e=>{if(!e.target.matches('[data-frame]'))return;const s=Number(e.target.dataset.frame);if(e.target.checked)selected.add(s);else selected.delete(s);render()});
-$('selectAllFrames').addEventListener('click',()=>{selected=new Set(FRAMES);render()});
-$('focusFrames').addEventListener('click',()=>{selected=new Set([30,60,300]);render()});
+$('framePicks').addEventListener('change',e=>{if(!e.target.matches('[data-frame]'))return;const s=Number(e.target.dataset.frame);if(e.target.checked)selected.add(s);else selected.delete(s);storePrefs();render()});
+$('selectAllFrames').addEventListener('click',()=>{selected=new Set(FRAMES);storePrefs();render()});
+$('focusFrames').addEventListener('click',()=>{selected=new Set([30,60,300]);storePrefs();render()});
 $('reconnect').addEventListener('click',()=>{for(const n of VENUES)if(!feeds[n].disabled)connect(n);render()});
 ['filterVenue','filterSide','minTrade'].forEach(id=>$(id).addEventListener('input',()=>{lastTape=0;displayVersion=-1;render()}));
 $('clearOutcomes').addEventListener('click',()=>{results=results.filter(x=>x.asset!==asset||x.quote!==quote);save();render()});
 document.querySelectorAll('.section-nav a').forEach(el=>el.addEventListener('click',()=>{document.querySelectorAll('.section-nav a').forEach(a=>a.classList.toggle('nav-active',a===el))}));
 window.addEventListener('resize',()=>{lastChart=0;drawChart(Date.now())});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){pending=null}else{quoteEpoch=Date.now();watchdog();render()}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pending=null;return}const now=Date.now();if(freshVenues(now).length<2){quoteEpoch=now;frameStreaks=Object.fromEntries(FRAMES.map(s=>[s,{side:'NONE',candidate:0,since:0}]));}watchdog();render()});
 window.addEventListener('online',watchdog);
 set('timezone',Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
-resetMarket();setInterval(()=>{if(!document.hidden)render()},1000);setInterval(watchdog,7500);
+bindV3();$('quoteSelect').value=quote;resetMarket();setInterval(()=>{if(!document.hidden)render()},1000);setInterval(watchdog,7500);
 })();
