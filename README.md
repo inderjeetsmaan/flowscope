@@ -110,3 +110,10 @@ Real feed coverage and market prices come only from public exchange executions. 
 
 **Research interpretation:** Any apparent favorable setup is descriptive only. Broker spreads, slippage, execution latency, fees and losses may overturn a gross directional observation. Keep unvalidated probabilities hidden; do not imply the terminal can outperform professional traders.
 
+
+## Adaptive pressure stabilization
+
+FlowScope retains **actual venue-executed notional buy/sell percentages** as separately labeled raw observations while the main signal panels display a **time-smoothed pressure estimate**. The filter uses a time-aware exponential moving average, volatility-sensitive entry thresholds (adaptive ±8–15 percentage points around 50%), separate exit hysteresis, a sustained-state confirmation interval, minimum observed quote notional, and multiple venues. Shorter windows adapt their smoothing response without treating every transient fluctuation as a trading signal.
+
+The displayed filtered ratio is an estimate of persistent pressure, **not the exact ratio of executed volume**. The real raw ratio remains visible for audit. Similarly, reference-price confirmation uses an adaptive percentage-change floor calculated from observed short-horizon ticks; it does not purport to use the pip value of the separate BTCUSD# broker CFD instrument. This design reduces noisy signal reversals but introduces additional delay and does not prove any directional or profitable predictive edge.
+

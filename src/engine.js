@@ -121,6 +121,35 @@
     return { result: actual === 'FLAT' ? 'FLAT' : actual === predicted ? 'CORRECT' : 'WRONG', delta: change, reason: actual };
   }
 
+
+  function filterPressure(prior, raw, now, options={}) {
+    const notional=Number(options.notional)||0;
+    const good=options.qualified===true&&Number.isFinite(raw)&&Number.isFinite(now)&&notional>=(options.minimumNotional??500)&&options.venues>=2;
+    const blank={share:null,raw:Number.isFinite(raw)?raw:null,side:'NONE',since:0,candidate:'NONE',candidateSince:0,noise:0,at:now,threshold:null};
+    if(!good)return blank;
+    const stale=!prior||!Number.isFinite(prior.at)||now-prior.at>3500||now<prior.at;
+    const delta=stale?0:(now-prior.at)/1000;
+    const tau=Math.max(4,Math.min(28,options.tau||9));
+    const alpha=stale?1:delta===0?0:1-Math.exp(-delta/tau);
+    const smooth=stale||prior.share==null?raw:prior.share+alpha*(raw-prior.share);
+    const noise=stale?0:prior.noise+Math.min(1,delta/14)*(Math.abs(raw-prior.share)-prior.noise);
+    const threshold=Math.max(8,Math.min(15,8+noise*.28));
+    const former=stale?'NONE':prior.side||'NONE';
+    let goal='NONE';
+    if(smooth>=50+threshold)goal='BUY';
+    else if(smooth<=50-threshold)goal='SELL';
+    else if(former==='BUY'&&smooth>=53)goal='BUY';
+    else if(former==='SELL'&&smooth<=47)goal='SELL';
+    let side=former,since=stale?0:prior.since||0;
+    let candidate=stale?'NONE':prior.candidate||'NONE',candidateSince=stale?0:prior.candidateSince||0;
+    if(goal===side){candidate='NONE';candidateSince=0}
+    else if(candidate!==goal){candidate=goal;candidateSince=now}
+    else if(now-candidateSince>=(goal==='NONE'?3000:5000)){
+      side=goal;since=side==='NONE'?0:now;candidate='NONE';candidateSince=0
+    }
+    return {share:smooth,raw,side,since,candidate,candidateSince,noise,at:now,threshold};
+  }
+
   function consensus(rows) {
     const qualified=rows.filter(x=>x.ready&&Number.isFinite(x.share));
     const b=qualified.filter(x=>x.direction==='BUY_DOMINANT').length,s=qualified.filter(x=>x.direction==='SELL_DOMINANT').length;
@@ -153,5 +182,5 @@
     if (!Number.isFinite(time)) return '—';
     return new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(time);
   }
-  return { normalize, summary, summaryBins, compare, direction, qualify, agreement, estimate, rateFor, settle, consensus, concentration, wilson, benchmark, displayTime, clamp };
+  return { normalize, summary, summaryBins, compare, direction, qualify, agreement, estimate, rateFor, settle, consensus, filterPressure, concentration, wilson, benchmark, displayTime, clamp };
 });
